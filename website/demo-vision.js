@@ -265,13 +265,14 @@ async function readText(src) {
 }
 
 // ── Residue spot detection ────────────────────────────────────────────────
-// Finds the cup's flat inner bottom: a dark disc (black paper through the
-// frosted floor) ringed by the brighter cup wall. Every edge votes for a centre
-// along its gradient (towards the darker side), so all the cup's concentric
+// Finds the glass cup's flat inner bottom. Seen from above on black paper, the
+// floor's edge is a thin bright rim with a dark band just outside it (the thick
+// glass corner), wherever the floor itself is dark (clean) or white (powder).
+// Every edge votes along its gradient line, both ways, so the cup's concentric
 // circles agree on one centre; the radius is where the angular-median
-// brightness steps up most consistently. L is an M×M luminance image.
-// Returns { x, y, r } in M px, or null.
-const FLOOR_RING_MIN = 0.95; // real cup photos: 0.99–1.0; box photos: ≤ 0.9
+// brightness drops most sharply from the rim into the dark band.
+// L is an M×M luminance image. Returns { x, y, r } in M px, or null.
+const FLOOR_RIM = { drop: 50, step: 20, around: 0.9 }; // glass cup photos: rim ≥ 0.94 of the way round; other photos ≤ 0.86
 export function findFloor(L, M) {
   const gx = new Float32Array(M * M), gy = new Float32Array(M * M), mag = new Float32Array(M * M);
   for (let y = 1; y < M - 1; y++) for (let x = 1; x < M - 1; x++) {
@@ -279,24 +280,24 @@ export function findFloor(L, M) {
     gx[i] = c + 2 * e + h - a - 2 * d - f; gy[i] = f + 2 * g + h - a - 2 * b - c; mag[i] = Math.hypot(gx[i], gy[i]);
   }
   const sorted = Float32Array.from(mag).sort(), et = Math.max(40, sorted[Math.floor(sorted.length * 0.88)]);
-  const rmin = Math.round(M * 0.07), rmax = Math.round(M * 0.46), acc = new Float32Array(M * M);
+  const vmin = Math.round(M * 0.08), vmax = Math.round(M * 0.44), acc = new Float32Array(M * M);
   for (let y = 1; y < M - 1; y++) for (let x = 1; x < M - 1; x++) {
     const i = y * M + x; if (mag[i] < et) continue;
     const ux = gx[i] / mag[i], uy = gy[i] / mag[i];
-    for (let r = rmin; r <= rmax; r += 1) {
-      const X = Math.round(x - ux * r), Y = Math.round(y - uy * r);
+    for (const s of [1, -1]) for (let r = vmin; r <= vmax; r++) {
+      const X = Math.round(x - s * ux * r), Y = Math.round(y - s * uy * r);
       if (X < 0 || Y < 0 || X >= M || Y >= M) break;
       acc[Y * M + X] += 1;
     }
   }
-  // Best centre within the middle 70% of the frame (3×3 smoothed).
-  let best = -1, bx = M / 2, by = M / 2; const m0 = Math.round(M * 0.15), m1 = M - m0;
+  // Best centre within the middle 60% of the frame (5×5 smoothed).
+  let best = -1, bx = M / 2, by = M / 2; const m0 = Math.round(M * 0.2), m1 = M - m0;
   for (let y = m0; y < m1; y++) for (let x = m0; x < m1; x++) {
-    let s = 0; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) s += acc[(y + dy) * M + x + dx];
+    let s = 0; for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) s += acc[(y + dy) * M + x + dx];
     if (s > best) { best = s; bx = x; by = y; }
   }
   // Angular-median brightness profile around that centre.
-  const A = 72, prof = new Float32Array(rmax + 8), ring = new Float32Array(A);
+  const rmin = Math.round(M * 0.1), rmax = Math.round(M * 0.42), A = 72, prof = new Float32Array(rmax + 12), ring = new Float32Array(A);
   for (let r = 0; r < prof.length; r++) {
     let n = 0;
     for (let k = 0; k < A; k++) {
@@ -305,35 +306,40 @@ export function findFloor(L, M) {
     }
     prof[r] = n ? ring.subarray(0, n).sort()[n >> 1] : 255;
   }
-  // Radius: strongest outward step (bright outside, dark inside) beyond the centre dimple.
-  let br = 0, bs = 0;
-  for (let r = rmin; r <= rmax; r++) {
-    const step = prof[Math.min(prof.length - 1, r + 3)] - prof[Math.max(0, r - 3)];
-    if (step > bs) { bs = step; br = r; }
+  const mean = (a, i0, i1) => { let s = 0; for (let i = i0; i < i1; i++) s += a[i]; return s / (i1 - i0); };
+  // Radius: the bright rim with the strongest drop into the dark band outside it.
+  let br = 0, bd = -1e9;
+  for (let r = rmin; r < rmax; r++) {
+    let pk = 0; for (let j = r - 2; j < r + 2; j++) pk = Math.max(pk, prof[j]);
+    const drop = pk - mean(prof, r + 4, r + 10);
+    if (drop > bd) { bd = drop; br = r; }
   }
-  // A real floor edge steps from dark to bright nearly all the way round (a partial arc, e.g. on a box, does not).
-  // Angles whose edge falls outside the picture are not counted either way.
+  // A real floor rim shows that drop nearly all the way round (a partial arc, e.g. on a box or a face, does not).
+  // Angles whose rim falls outside the picture are not counted either way.
   let around = 0, seenA = 0;
   for (let k = 0; k < A; k++) {
     const cs = Math.cos(k * 2 * Math.PI / A), sn = Math.sin(k * 2 * Math.PI / A), at = (r) => {
       const X = Math.round(bx + r * cs), Y = Math.round(by + r * sn); return X >= 0 && Y >= 0 && X < M && Y < M ? L[Y * M + X] : null;
     };
-    if (at(br + 7) === null) continue;
+    if (at(br + 12) === null) continue;
     seenA++;
-    let st = -1e9; for (let r = br - 3; r <= br + 3; r++) st = Math.max(st, at(r + 4) - at(r - 4));
-    if (st > 8) around++;
+    let st = -1e9;
+    for (let r = br - 3; r <= br + 3; r++) { let o = 0; for (let j = 4; j <= 8; j++) o += at(r + j); st = Math.max(st, at(r) - o / 5); }
+    if (st > FLOOR_RIM.step) around++;
   }
   const ringFrac = seenA ? around / seenA : 0;
-  if (bs < 12 || best < 20 || seenA < A * 0.75 || ringFrac < FLOOR_RING_MIN) return null;
-  return { x: bx, y: by, r: br, step: bs, votes: best, ringFrac };
+  if (bd < FLOOR_RIM.drop || seenA < A * 0.75 || ringFrac < FLOOR_RIM.around) return null;
+  return { x: bx, y: by, r: br, drop: bd, votes: best, ringFrac };
 }
 
-// Residue check for the demo cup (frosted plastic on black paper). Only the
-// flat inner bottom is analysed: the wall's embossed text, ribs and ridges and
-// water drops on the outer part would otherwise read as residue. Inside it, the
-// centre dimple and a thin band at the edge are skipped, and only pixels
-// brighter than the surrounding floor count (powder is white; shadows are dark).
-export const RESIDUE_TUNING = { edge: 0.9, dimple: 0.36, local: 20, localK: 4.5, global: 38, globalK: 5, minBlob: 4, minSpots: 6, minCoverage: 0.02 };
+// Residue check for the glass demo cup on black paper. Only the flat inner
+// bottom is analysed (minus a thin band at its rim): the wall's reflections and
+// the thick glass corner would otherwise read as residue. Through clean glass
+// the floor shows the black paper; powder, dry or mixed with water, shows as
+// white specks, clumps or a white film. Pixels clearly brighter than the floor's
+// dark level count; small glints and the thin moulded letters in the glass are
+// dropped by size and shape, and what is left must cover a real part of the floor.
+export const RESIDUE_TUNING = { edge: 0.88, white: 170, lift: 70, minBlob: 6, minCoverage: 0.08 };
 export function analyzeResidue(src, sx, sy, side) {
   const T = RESIDUE_TUNING;
   const lum = (g, n) => { const d = g.getImageData(0, 0, n, n).data, L = new Float32Array(n * n); for (let i = 0; i < L.length; i++) L[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2]; return L; };
@@ -347,52 +353,38 @@ export function analyzeResidue(src, sx, sy, side) {
   const N = 384, cs = (2 * fr) / 0.86, c = document.createElement('canvas'); c.width = c.height = N;
   const g = c.getContext('2d', { willReadFrequently: true }); g.fillStyle = '#000'; g.fillRect(0, 0, N, N);
   g.drawImage(src, fx - cs / 2, fy - cs / 2, cs, cs, 0, 0, N, N);
-  const L = lum(g, N), C = N / 2, RF = N * 0.43, r1 = RF * (fl ? T.edge : 1), r0 = fl ? RF * T.dimple : 0;
-  const mask = new Uint8Array(N * N);
-  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const d2 = (x - C) ** 2 + (y - C) ** 2; if (d2 < r1 * r1 && d2 >= r0 * r0) mask[y * N + x] = 1; }
-  // 3. Local floor level: mean of floor pixels only in a box around each pixel.
-  const S = N + 1, IL = new Float64Array(S * S), IC = new Float64Array(S * S);
-  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
-    const i = y * N + x, k = (y + 1) * S + x + 1, m = mask[i];
-    IL[k] = (m ? L[i] : 0) + IL[k - 1] + IL[k - S] - IL[k - S - 1]; IC[k] = m + IC[k - 1] + IC[k - S] - IC[k - S - 1];
-  }
-  const R = Math.round(N * 0.05), boxMean = (x, y) => {
-    const x0 = Math.max(0, x - R), y0 = Math.max(0, y - R), x1 = Math.min(N, x + R + 1), y1 = Math.min(N, y + R + 1);
-    const n = IC[y1 * S + x1] - IC[y0 * S + x1] - IC[y1 * S + x0] + IC[y0 * S + x0];
-    return n ? (IL[y1 * S + x1] - IL[y0 * S + x1] - IL[y1 * S + x0] + IL[y0 * S + x0]) / n : 0;
-  };
-  const D = new Float32Array(N * N), dv = [], lv = [];
-  for (let i = 0; i < N * N; i++) if (mask[i]) { D[i] = L[i] - boxMean(i % N, (i / N) | 0); dv.push(Math.abs(D[i])); lv.push(L[i]); }
-  const med = (a) => { const s = Float32Array.from(a).sort(); return s[s.length >> 1] || 0; };
-  const madD = med(dv), Lg = med(lv), madL = med(lv.map((v) => Math.abs(v - Lg)));
-  const thr = Math.max(T.local, T.localK * madD), gthr = Math.max(T.global, T.globalK * madL);
+  const L = lum(g, N), C = N / 2, r1 = N * 0.43 * T.edge;
+  const mask = new Uint8Array(N * N), lv = [];
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) if ((x - C) ** 2 + (y - C) ** 2 < r1 * r1) { const i = y * N + x; mask[i] = 1; lv.push(L[i]); }
+  // 3. The floor's dark level (black paper through the glass) sets the bar for "white".
+  const sl = Float32Array.from(lv).sort(), q = (f) => sl[Math.min(sl.length - 1, Math.floor(sl.length * f))] || 0;
+  const Lg = q(0.5), dark = q(0.1), thr = Math.max(T.white, dark + T.lift);
   const spot = new Uint8Array(N * N);
-  for (let i = 0; i < spot.length; i++) if (mask[i] && (D[i] > thr || L[i] - Lg > gthr)) spot[i] = 1;
-  // 4. Group into blobs; drop specks of noise and thin streaks (water lines, reflections, edge arcs).
+  for (let i = 0; i < spot.length; i++) if (mask[i] && L[i] > thr) spot[i] = 1;
+  // 4. Group into blobs; drop specks of noise and thin streaks (glints, moulded letters, water lines).
   const seen = new Uint8Array(N * N), keep = new Uint8Array(N * N), blobs = []; let total = 0, edges = 0;
   for (let i = 0; i < spot.length; i++) {
     if (!spot[i] || seen[i]) continue;
-    const q = [i], pts = []; seen[i] = 1; let sxm = 0, sym = 0, x0 = N, x1 = 0, y0 = N, y1 = 0;
-    while (q.length) {
-      const j = q.pop(), x = j % N, y = (j / N) | 0; pts.push(j); sxm += x; sym += y;
+    const st = [i], pts = []; seen[i] = 1; let sxm = 0, sym = 0, x0 = N, x1 = 0, y0 = N, y1 = 0;
+    while (st.length) {
+      const j = st.pop(), x = j % N, y = (j / N) | 0; pts.push(j); sxm += x; sym += y;
       if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
-      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const X = x + dx, Y = y + dy, k = Y * N + X; if (X >= 0 && Y >= 0 && X < N && Y < N && spot[k] && !seen[k]) { seen[k] = 1; q.push(k); } }
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const X = x + dx, Y = y + dy, k = Y * N + X; if (X >= 0 && Y >= 0 && X < N && Y < N && spot[k] && !seen[k]) { seen[k] = 1; st.push(k); } }
     }
     const n = pts.length; if (n < T.minBlob) continue;
     const w = x1 - x0 + 1, h = y1 - y0 + 1, fill = n / (w * h), aspect = Math.max(w, h) / Math.min(w, h);
-    // Thin streaks and arcs (water lines, reflections), and small line-shaped marks moulded into the cup.
     if ((aspect >= 3.5 && fill < 0.45) || (Math.max(w, h) >= N * 0.2 && fill < 0.15) || (aspect >= 2.2 && n < 120)) { edges++; continue; }
     blobs.push({ x: sxm / n, y: sym / n, n }); total += n; pts.forEach((j) => { keep[j] = 1; });
   }
   const area = lv.length || 1;
   blobs.sort((a, b) => b.n - a.n);
-  // Residue = several spots, or one clump. Below that it is cup texture (moulded marks, glints) and is not shown.
-  const residue = blobs.length >= T.minSpots || total / area >= T.minCoverage;
+  // Residue = white covering a real part of the floor. Below that it is glass texture (glints, letters) and is not shown.
+  const rawCov = total / area, residue = rawCov >= T.minCoverage;
   if (!residue) { blobs.length = 0; keep.fill(0); total = 0; }
   const coverage = total / area;
-  const quality = !fl ? 'Could not find the inner bottom of the cup. Hold the phone straight above the cup with the small inner circle inside the guide.'
-    : Lg > 170 ? 'The cup bottom looks very bright. Put black paper under the cup for a clearer result.' : '';
-  return { residue, coverage, spots: blobs.length, edges, blobs: blobs.slice(0, 60), crop: c, spot: keep, N, quality, floor: !!fl, debug: { thr, gthr, Lg, total } };
+  const quality = !fl ? 'Could not find the inner bottom of the glass cup. Hold the phone straight above the cup with the small inner circle inside the guide.'
+    : dark > 150 ? 'The glass cup bottom looks very bright. Put black paper under the cup for a clearer result.' : '';
+  return { residue, coverage, spots: blobs.length, edges, blobs: blobs.slice(0, 60), crop: c, spot: keep, N, quality, floor: !!fl, debug: { thr, dark, Lg, total, cov: rawCov } };
 }
 export function drawResidue(res, out) {
   const N = res.N, S = out.width, k = S / N, g = out.getContext('2d');
@@ -424,7 +416,7 @@ export function openCamera(kind) {
     const el = document.createElement('div'); el.className = 'cam';
     el.innerHTML = `<video playsinline muted autoplay></video>
       <div class="cam-shade"><div class="cam-guide ${verify ? 'rect' : 'circle'}"></div></div>
-      <div class="cam-top"><div><div class="mono">${verify ? '02 · Verify' : '07 · Check residue'}</div><div class="cam-title">${verify ? 'Scan the medicine pack' : 'Photograph the empty cup'}</div></div><button class="btn ghost sm" data-a="close">Close</button></div>
+      <div class="cam-top"><div><div class="mono">${verify ? '02 · Verify' : '07 · Check residue'}</div><div class="cam-title">${verify ? 'Scan the medicine pack' : 'Photograph the empty glass cup'}</div></div><button class="btn ghost sm" data-a="close">Close</button></div>
       <div class="cam-bot"><p class="cam-hint"></p><div class="cam-row"></div></div>
       <input type="file" accept="image/*" hidden>`;
     document.body.appendChild(el);
@@ -466,18 +458,18 @@ export function openCamera(kind) {
       if (!res.floor) {
         // Without the inner bottom there is nothing reliable to judge: ask for another photo instead of guessing.
         const box = document.createElement('div'); box.className = 'cam-result';
-        box.innerHTML = `<div class="cam-verdict">Cup not found</div><p class="cam-hint">${res.quality}</p>`;
-        el.appendChild(box); say('Try again with the whole inner circle of the cup in view.');
+        box.innerHTML = `<div class="cam-verdict">Glass cup not found</div><p class="cam-hint">${res.quality}</p>`;
+        el.appendChild(box); say('Try again with the whole inner circle of the glass cup in view.');
         return setRow([['Retake', '', retake], ['Upload photo', 'ghost', pick]]);
       }
       const out = document.createElement('canvas'); out.width = out.height = 640; drawResidue(res, out);
       const ok = !res.residue;
       const box = document.createElement('div'); box.className = 'cam-result';
       box.innerHTML = `<div class="cam-verdict ${ok ? 'ok' : 'bad'}"><i></i>${ok ? 'No visible residue' : 'Residue detected'}</div>
-        <div class="mono">${(res.coverage * 100).toFixed(2)}% of cup area · ${res.spots} spot${res.spots === 1 ? '' : 's'}</div>${res.quality ? `<p class="cam-hint">${res.quality}</p>` : ''}`;
+        <div class="mono">${(res.coverage * 100).toFixed(2)}% of cup floor · ${res.spots} spot${res.spots === 1 ? '' : 's'}</div>${res.quality ? `<p class="cam-hint">${res.quality}</p>` : ''}`;
       box.prepend(out);
       el.appendChild(box);
-      say(ok ? 'Nothing stands out from the cup surface.' : 'Red marks show what stands out from the cup surface.');
+      say(ok ? 'No powder stands out on the glass.' : 'Red marks show powder left on the glass.');
       const use = () => finish({ type: 'residue', ok, coverage: res.coverage, spots: res.spots, img: out.toDataURL('image/jpeg', 0.8) });
       // Residue found: no Retake, so the walkthrough always goes on to "Flush and re-check".
       setRow(ok ? [['Use this result', '', use], ['Retake', 'ghost', retake]]
@@ -521,7 +513,7 @@ export function openCamera(kind) {
         setRow([['Upload photo', 'ghost', pick]]);
         t0 = performance.now(); busy = false;
       } else {
-        say('Place the cup on black paper. Hold the phone straight above it and fit the small inner circle of the cup inside the guide.');
+        say('Place the glass cup on black paper. Hold the phone straight above it and fit the small inner circle of the cup inside the guide.');
         setRow([['<span class="shutter"></span>Take photo', '', () => {
           if (!video.videoWidth) return say('The camera is still starting. Try again in a moment.');
           const r = guideRect(1.35); const side = Math.min(r.w, r.h); // a margin so the inner bottom's edge is fully in view

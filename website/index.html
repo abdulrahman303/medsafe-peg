@@ -297,7 +297,7 @@
       body: 'The caregiver scans the medicine pack. MedSafe reads the code and checks it against the prescription and a do-not-crush list before anything is prepared.' },
     // Loading the tablet is part of step 03 (8-step workflow): the animation runs from lid open to the end of crushing.
     { k: 'crush', n: '03', name: 'Crush', title: 'Load and crush', play: [Q.Load, Q.Water], view: ['loadA', 'crB'],
-      body: 'The caregiver places one tablet in the glass cup and closes the lid. With the lid locked, the cone grinder grinds the tablet to a fine powder.' },
+      body: 'The caregiver places one tablet in the glass container and closes the lid. With the lid locked, the cone grinder grinds the tablet to a fine powder.' },
     { k: 'water', n: '04', name: 'Add water', title: 'Add water', play: [Q.Water, Q.Mix], view: ['watA', 'watB'],
       body: 'The pump draws the water volume set in the dose profile by the pharmacist (20 mL in this demo).' },
     { k: 'mix', n: '05', name: 'Mix', title: 'Mix', play: [Q.Mix, Q.Fill], view: ['mixA', 'mixB'],
@@ -305,7 +305,7 @@
     { k: 'fill', n: '06', name: 'Fill syringe', title: 'Fill the syringe', play: [Q.Fill, Q.Residue], view: ['fillA', 'fillB'],
       body: 'The preparation is drawn through the outlet into the docked ENFit syringe.' },
     { k: 'residue', n: '07', name: 'Check residue', title: 'Check for residue', hold: Q.Residue + 0.2, play: [Q.Residue + 0.2, Q.Residue + 3.9], view: ['resA', 'resB'], cam: true,
-      body: 'The lid camera and LED ring inspect the empty glass cup. Visible residue means part of the dose stayed behind.' },
+      body: 'The lid camera and LED ring inspect the empty glass container. Visible residue means part of the dose stayed behind.' },
     { k: 'document', n: '08', name: 'Document', title: 'Give and document', play: [Q.Document, Q.Close - 0.1], view: ['docA', 'docB'],
       body: 'The caregiver removes the syringe, gives the dose and confirms it on the screen. The record is saved.' },
   ];
@@ -360,9 +360,9 @@
       <div class="rc-next">${esc(v.next)}</div></div>`;
   const residueCard = (x) => `<div class="rc ${x.ok ? 'ok' : 'bad'}">
       <div class="rc-h"><i></i>${x.ok ? 'Clear' : 'Residue detected'}</div>
-      ${x.img ? `<img src="${x.img}" alt="Analysed glass cup photo">` : ''}
+      ${x.img ? `<img src="${x.img}" alt="Analysed glass container photo">` : ''}
       <div class="rc-t">${x.ok ? 'No visible residue' : 'Flush and re-check'}</div>
-      ${x.img ? `<div class="rc-s">${(x.coverage * 100).toFixed(2)}% of cup floor · ${x.spots} spot${x.spots === 1 ? '' : 's'}</div>` : ''}
+      ${x.img ? `<div class="rc-s">${(x.coverage * 100).toFixed(2)}% of floor · ${x.spots} spot${x.spots === 1 ? '' : 's'}</div>` : ''}
       <div class="src mono">${esc(x.method)}</div></div>`;
   const B = (label, act, cls = '') => `<button class="btn ${cls}" data-act="${act}">${label}</button>`;
 
@@ -381,12 +381,12 @@
       h += `<p>${st.body}</p>`;
       h += st.k === 'verify'
         ? `<p class="small">Scan the ${PATIENT.drug} pack: it is due now. ${PATIENT.later.drug} is not due until ${PATIENT.later.due}.</p>`
-        : `<p class="small">Place the empty glass cup on black paper and photograph the bottom from above. Sprinkle a little powder to see it flagged.</p>`;
+        : `<p class="small">Place the empty glass container on black paper and photograph it straight from above. Sprinkle a little powder to see it flagged.</p>`;
       h += `<div class="acts">${B('Test with camera', 'live')}${B('Continue demo', 'sim', 'ghost')}</div>`;
     } else if (S.phase === 'playing') {
-      h += `<p>${S.flushing ? 'The glass cup is flushed with water and inspected again.' : st.body}</p>`;
+      h += `<p>${S.flushing ? 'The glass container is flushed with water and inspected again.' : st.body}</p>`;
       if (S.verify && st.k === 'verify') h += `<p class="small">Device scanning…</p>`;
-      if (st.k === 'residue') h += `<p class="small">${S.flushing ? 'Flushing…' : 'Inspecting the glass cup…'}</p>`;
+      if (st.k === 'residue') h += `<p class="small">${S.flushing ? 'Flushing…' : 'Inspecting the glass container…'}</p>`;
       h += `<div class="prog"><i id="pg"></i></div>`;
     } else if (S.phase === 'result' && st.k === 'verify') {
       h += verifyCard(S.verify);

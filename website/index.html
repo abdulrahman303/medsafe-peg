@@ -333,7 +333,7 @@
     const st = STEPS[i]; S.step = i; S.anim = null; S.flushing = false;
     if (st.k === 'intro') { S.phase = 'intro'; S.T = st.hold; S.verify = null; S.residue = null; S.given = null; }
     else if (st.cam) { S.phase = 'choice'; S.T = st.hold; S[st.k] = null; }
-    else { S.phase = 'playing'; play(st.play, () => { S.phase = 'done'; if (st.k === 'document') S.given = clockNow(); render(); }); }
+    else { S.phase = 'playing'; play(st.play, () => { S.phase = 'done'; if (st.k === 'document') S.given = clockNow(); render(); }, st.k === 'crush' ? 1.5 : 3); }
     render();
   }
   function runCheck(kind, result) {

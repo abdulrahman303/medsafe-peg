@@ -41,6 +41,9 @@
   .seg { display: flex; gap: 2px; padding: 3px; background: rgba(20,20,20,0.06); border-radius: 999px; }
   .seg button { appearance: none; border: 0; background: transparent; font: 500 13px/1 'Geist', sans-serif; color: #3F3E3B; padding: 10px 14px; border-radius: 999px; cursor: pointer; }
   .seg button[aria-pressed="true"] { background: #141414; color: #fff; }
+  .ctrl-row { display: flex; flex-direction: row-reverse; align-items: center; gap: 10px; }
+  .quick { appearance: none; border: 0; display: inline-flex; align-items: center; gap: 8px; background: #fff; color: #141414; font: 500 13px/1 'Geist', sans-serif; padding: 10px 14px; border-radius: 999px; cursor: pointer; box-shadow: 0 1px 0 rgba(20,20,20,0.04), 0 4px 14px rgba(20,20,20,0.08); }
+  .quick::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #FF5B2E; }
   .labels { position: absolute; inset: 0; pointer-events: none; }
   .lab { position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 8px; white-space: nowrap; transition: opacity .35s; will-change: transform; }
   .lab i { width: 6px; height: 6px; border-radius: 50%; background: #141414; flex: none; }
@@ -157,6 +160,7 @@
   @media (max-width: 760px) {
     .top { left: 18px; right: 18px; top: max(16px, env(safe-area-inset-top)); gap: 12px; }
     .brand h1 { white-space: nowrap; }
+    .ctrl-row { flex-direction: column; align-items: flex-end; }
     .brand p { display: none; }
     .brand h1 { font-size: 19px; }
     body.wt three-d-stage { height: 50%; }
@@ -184,9 +188,12 @@
       <p>Automated preparation and safety monitoring for medication given through a PEG feeding tube.</p>
     </div>
     <div class="ctrl">
-      <div class="seg" role="group" aria-label="Mode">
-        <button data-view="wt" aria-pressed="true">Walkthrough</button>
-        <button data-view="explore" aria-pressed="false">Explore</button>
+      <div class="ctrl-row">
+        <div class="seg" role="group" aria-label="Mode">
+          <button data-view="wt" aria-pressed="true">Walkthrough</button>
+          <button data-view="explore" aria-pressed="false">Explore</button>
+        </div>
+        <button class="quick" id="quickResidue" type="button">Residue check</button>
       </div>
       <div class="seg" id="exploreCtl" role="group" aria-label="View">
         <button data-mode="assembled" aria-pressed="true">Assembled</button>
@@ -340,6 +347,12 @@
     if (st.k === 'verify') runCheck('verify', simulatedVerify());
     else runCheck('residue', { ok: true, coverage: 0, spots: 0, method: 'Simulated' });
   }
+  // Shortcut for live demos: skip the walkthrough, go to step 07 and open the camera straight away.
+  function quickResidue() {
+    if (S.mode !== 'wt') setView('wt');
+    goStep(STEPS.findIndex((x) => x.k === 'residue'));
+    liveTest();
+  }
   function flush() {
     S.residue = null; S.flushing = true; S.phase = 'playing'; render();
     play(STEPS[S.step].play, () => { S.flushing = false; S.phase = 'choice'; render(); });
@@ -377,7 +390,7 @@
         <div class="mono">Prescriptions</div>
         <ul class="rx">${rxRow('now', PATIENT.due, 'Due now', PATIENT)}${rxRow('', L.due, `In ${L.hours} hours`, L)}</ul></div>`;
       h += `<p>${st.body}</p><p class="small">Two steps can be tested for real with your phone camera: verifying the pack and checking for residue.</p>`;
-      h += `<div class="acts">${B('Start walkthrough →', 'next')}</div>`;
+      h += `<div class="acts">${B('Start walkthrough →', 'next')}${B('Go straight to residue check', 'quickres', 'ghost')}</div>`;
     } else if (S.phase === 'choice') {
       h += `<p>${st.body}</p>`;
       h += st.k === 'verify'
@@ -420,6 +433,7 @@
     else if (a === 'sim') simulate();
     else if (a === 'flush') flush();
     else if (a === 'explore') setView('explore');
+    else if (a === 'quickres') quickResidue();
   });
   bar.addEventListener('click', (e) => { const b = e.target.closest('[data-i]'); if (b) goStep(+b.dataset.i); });
 
@@ -502,6 +516,7 @@
   }
   addEventListener('resize', () => { if (S.mode === 'explore') requestAnimationFrame(() => fitExplore()); });
   document.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
+  document.getElementById('quickResidue').addEventListener('click', () => quickResidue());
 
   // ── Loop ───────────────────────────────────────────────────────────────
   let curV = null;

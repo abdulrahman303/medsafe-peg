@@ -127,6 +127,7 @@
   .cam-guide.rect { width: min(78vw, 380px); aspect-ratio: 1.45; }
   .cam-guide.rect::after { content: ''; position: absolute; left: 6%; right: 6%; height: 2px; background: #FF5B2E; box-shadow: 0 0 12px #FF5B2E; animation: sweep 1.8s ease-in-out infinite alternate; }
   .cam-guide.circle { width: min(78vw, 56vh, 440px); aspect-ratio: 1; border-radius: 50%; }
+  .cam-lock { position: absolute; display: none; border: 3px solid #3CC57E; border-radius: 50%; box-shadow: 0 0 18px rgba(60,197,126,0.55); pointer-events: none; transition: left .15s, top .15s, width .15s, height .15s; }
   @keyframes sweep { from { top: 10%; } to { top: 88%; } }
   .cam-top { position: absolute; left: 0; right: 0; top: 0; padding: max(18px, env(safe-area-inset-top)) 20px 16px; display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; background: linear-gradient(rgba(12,13,14,0.7), rgba(12,13,14,0)); }
   .cam-title { font-size: 19px; font-weight: 600; margin-top: 6px; }

@@ -271,10 +271,12 @@ async function readText(src) {
 // sharing one centre. Edges vote along their gradient towards the brighter side
 // at every radius, so the circle with the most support all the way round wins.
 // A photo only counts as the container when that circle is strong, black paper
-// shows through the floor, several rings share its centre and the centre is not
-// bright. L is an M×M luminance image. Returns { x, y, r } in M px (r = the base
-// circle), or null.
-export const FLOOR_CHECK = { score: 0.55, dark: 65, rings: 0.55, centre: 135 }; // container photos: score ≥ 0.66, dark ≤ 47, rings ≥ 0.60, centre ≤ 122
+// shows through the floor, at least two rings share its centre and the centre is
+// not brighter than the glass. Levels are judged against the container's own
+// glass, so a phone that brightens or darkens the picture gives the same answer.
+// L is an M×M luminance image. Returns { ok, x, y, r, ... } in M px (r = the base
+// circle); ok is false when the checks fail.
+export const FLOOR_CHECK = { score: 0.35, dark: 0.55, rings: 0.45, rings2: 0.3, centre: 1.0, edge: 0.15, rmax: 0.47 }; // set on the container photos and brightened, darkened, blurred and shifted versions of them
 export function findFloor(L, M) {
   const gx = new Float32Array(M * M), gy = new Float32Array(M * M), mag = new Float32Array(M * M);
   for (let y = 1; y < M - 1; y++) for (let x = 1; x < M - 1; x++) {
@@ -285,7 +287,7 @@ export function findFloor(L, M) {
   const ex = [], ey = [], eu = [], ev = [];
   for (let y = 1; y < M - 1; y++) for (let x = 1; x < M - 1; x++) { const i = y * M + x; if (mag[i] >= et) { ex.push(x); ey.push(y); eu.push(gx[i] / mag[i]); ev.push(gy[i] / mag[i]); } }
   // 1. Circle votes: one accumulator per radius, each smoothed over 5×5 centres and ±1 radius.
-  const r0 = Math.round(M * 0.25), r1 = Math.round(M * 0.46), NR = r1 - r0 + 1, S = M + 1;
+  const r0 = Math.round(M * 0.25), r1 = Math.round(M * FLOOR_CHECK.rmax), NR = r1 - r0 + 1, S = M + 1;
   const box = [];
   for (let k = 0; k < NR; k++) {
     const r = r0 + k, acc = new Float32Array(M * M);
@@ -298,17 +300,24 @@ export function findFloor(L, M) {
     box.push(I);
   }
   const bsum = (I, x, y) => { const x0 = Math.max(0, x - 2), y0 = Math.max(0, y - 2), x1 = Math.min(M, x + 3), y1 = Math.min(M, y + 3); return I[y1 * S + x1] - I[y0 * S + x1] - I[y1 * S + x0] + I[y0 * S + x0]; };
-  let best = -1, bx = M / 2, by = M / 2, br = r0; const m0 = Math.round(M * 0.25), m1 = M - m0;
+  let best = -1, bx = M / 2, by = M / 2, br = r0; const m0 = Math.round(M * FLOOR_CHECK.edge), m1 = M - m0;
   for (let k = 0; k < NR; k++) for (let y = m0; y < m1; y++) for (let x = m0; x < m1; x++) {
     let s = 0; for (let dk = -1; dk <= 1; dk++) { const kk = k + dk; if (kk >= 0 && kk < NR) s += bsum(box[kk], x, y); }
     s /= 2 * Math.PI * (r0 + k);
     if (s > best) { best = s; bx = x; by = y; br = r0 + k; }
   }
-  // 2. Black paper must show through the floor, and the centre must not be bright.
-  const fl = [], ce = [];
-  for (let y = 0; y < M; y++) for (let x = 0; x < M; x++) { const d = Math.hypot(x - bx, y - by); if (d < 0.68 * br) fl.push(L[y * M + x]); if (d < 0.3 * br) ce.push(L[y * M + x]); }
-  fl.sort((a, b) => a - b); ce.sort((a, b) => a - b);
-  const dark = fl[Math.floor(fl.length * 0.1)] ?? 255, centre = ce[ce.length >> 1] ?? 255;
+  // 2. Black paper must show through the floor, and the centre must not be bright. Both are measured
+  // relative to the container's own glass (the band just inside the base ring), so a phone that
+  // brightens or darkens the picture gives the same answer.
+  const fl = [], ce = [], wa = [];
+  for (let y = 0; y < M; y++) for (let x = 0; x < M; x++) {
+    const d = Math.hypot(x - bx, y - by), v = L[y * M + x];
+    if (d < 0.68 * br) fl.push(v); if (d < 0.3 * br) ce.push(v); if (d > 0.72 * br && d < 0.97 * br) wa.push(v);
+  }
+  const srt = (a) => a.sort((p, q) => p - q), pq = (a, f) => a.length ? a[Math.min(a.length - 1, Math.floor(a.length * f))] : 255;
+  srt(fl); srt(ce); srt(wa);
+  const black = pq(fl, 0.1), wall = pq(wa, 0.75), span = Math.max(25, wall - black);
+  const dark = black / Math.max(60, wall), centre = (pq(ce, 0.5) - black) / span;
   // 3. Several rings around the same centre: radial edges covering most of the way round at one radius.
   const NB = Math.ceil(br / 2) + 2, cov = new Uint8Array(NB * 72);
   for (let j = 0; j < ex.length; j++) {
@@ -318,29 +327,35 @@ export function findFloor(L, M) {
     const a = Math.floor(((Math.atan2(dy, dx) + Math.PI) / (2 * Math.PI)) * 72) % 72;
     cov[(d / 2 | 0) * 72 + a] = 1;
   }
-  let rings = 0;
-  for (let b = Math.round(M * 0.05); b < NB; b++) { let n = 0; for (let a = 0; a < 72; a++) n += cov[b * 72 + a]; rings = Math.max(rings, n / 72); }
-  const C = FLOOR_CHECK, ok = best >= C.score && dark <= C.dark && rings >= C.rings && centre <= C.centre;
-  return ok ? { x: bx, y: by, r: br, score: best, dark, rings, centre } : null;
+  const cv = new Float32Array(NB);
+  for (let b = Math.round(M * 0.05); b < NB; b++) { let n = 0; for (let a = 0; a < 72; a++) n += cov[b * 72 + a]; cv[b] = n / 72; }
+  let rings = 0, rb = 0; for (let b = 0; b < NB; b++) if (cv[b] > rings) { rings = cv[b]; rb = b; }
+  // A second ring at a clearly different radius: a glass container shows several (base, scalloped edge, loops, centre).
+  let rings2 = 0; for (let b = 0; b < NB; b++) if (Math.abs(b - rb) >= 4) rings2 = Math.max(rings2, cv[b]);
+  const C = FLOOR_CHECK, ok = best >= C.score && dark <= C.dark && rings >= C.rings && rings2 >= C.rings2 && centre <= C.centre;
+  return { ok, x: bx, y: by, r: br, score: best, dark, rings, rings2, centre, black, wall };
 }
 
 // Residue check for the glass demo container on black paper. Only the inside of
 // the floor is analysed (a circle inside the scalloped edge): the walls'
 // reflections and the scallops would otherwise read as residue. Through clean
 // glass the floor shows the black paper; powder, dry or mixed with water, shows
-// as a white film and as many tiny white grains. Two measures are combined:
-// how much of the floor is clearly white (glints and thin streaks such as
-// moulded ridges and water lines are dropped by size and shape), and how many
-// tiny round white grains stand out from their surroundings. Clean glass has
-// some of each (glints on the moulded loops); powder has much more.
-export const RESIDUE_TUNING = { floor: 0.55, white: 170, lift: 70, minBlob: 6, hat: 7, grain: 40, covRef: 0.07, grainRef: 490, score: 2.1 }; // clean container photos: score ≤ 1.76; with powder: ≥ 2.5
+// as a white film and as many small white grains. Two measures are combined:
+// how much of the floor is clearly white, and how many small round white grains
+// stand out from their surroundings (counted at half resolution, where a soft
+// video frame still shows them). A phone that brightens the picture also raises
+// the floor's black level, so the grain bar is scaled by it; a blurred frame
+// shows fewer fine grains than coarse ones, so the decision limit is relaxed
+// for it. Tuned on photos of the real container under brightened, darkened,
+// blurred, compressed and shifted versions: clean ≤ 10.3, with powder ≥ 13.2.
+export const RESIDUE_TUNING = { floor: 0.55, white: 150, lift: 70, minBlob: 6, hat: 7, grain: 40, grain2: 30, whiteRef: 0.1, grainRef: 30, sharpRef: 1.6, blurPow: 1.5, limit: 11.4 };
 export function analyzeResidue(src, sx, sy, side) {
   const T = RESIDUE_TUNING;
   const lum = (g, n) => { const d = g.getImageData(0, 0, n, n).data, L = new Float32Array(n * n); for (let i = 0; i < L.length; i++) L[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2]; return L; };
   // 1. Find the container's base in a small copy of the region.
   const M = 240, c0 = document.createElement('canvas'); c0.width = c0.height = M;
   const g0 = c0.getContext('2d', { willReadFrequently: true }); g0.drawImage(src, sx, sy, side, side, 0, 0, M, M);
-  const fl = findFloor(lum(g0, M), M);
+  const ff = findFloor(lum(g0, M), M), fl = ff.ok ? ff : null;
   let fx = sx + side / 2, fy = sy + side / 2, fr = side * 0.43 * T.floor;
   if (fl) { const k = side / M; fx = sx + fl.x * k; fy = sy + fl.y * k; fr = fl.r * k * T.floor; }
   // 2. Re-crop so the analysed floor circle sits at 0.43·N (the overlay's ring).
@@ -354,52 +369,65 @@ export function analyzeResidue(src, sx, sy, side) {
   // 3. White film: pixels clearly brighter than the floor's dark level (black paper through the glass).
   const sl = Float32Array.from(lv).sort(), q = (f) => sl[Math.min(sl.length - 1, Math.floor(sl.length * f))] || 0;
   const Lg = q(0.5), dark = q(0.1), thr = Math.max(T.white, dark + T.lift);
-  const white = new Uint8Array(N * N);
-  for (let i = 0; i < white.length; i++) if (mask[i] && L[i] > thr) white[i] = 1;
+  const white = new Uint8Array(N * N); let wpx = 0;
+  for (let i = 0; i < white.length; i++) if (mask[i] && L[i] > thr) { white[i] = 1; wpx++; }
   // 4. Grains: small bright things (brightness minus a grey opening of the image).
-  const filt = (A, fn) => { // separable square min/max filter of size T.hat
-    const h = T.hat >> 1, B = new Float32Array(N * N), O = new Float32Array(N * N);
-    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { let v = A[y * N + x]; for (let d = -h; d <= h; d++) { const X = Math.min(N - 1, Math.max(0, x + d)); v = fn(v, A[y * N + X]); } B[y * N + x] = v; }
-    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { let v = B[y * N + x]; for (let d = -h; d <= h; d++) { const Y = Math.min(N - 1, Math.max(0, y + d)); v = fn(v, B[Y * N + x]); } O[y * N + x] = v; }
-    return O;
+  const opening = (A, n, k) => { // separable square min then max filter of size k on an n×n image
+    const h = k >> 1, pass = (S, fn) => {
+      const B = new Float32Array(n * n), O = new Float32Array(n * n);
+      for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { let v = S[y * n + x]; for (let d = -h; d <= h; d++) v = fn(v, S[y * n + Math.min(n - 1, Math.max(0, x + d))]); B[y * n + x] = v; }
+      for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { let v = B[y * n + x]; for (let d = -h; d <= h; d++) v = fn(v, B[Math.min(n - 1, Math.max(0, y + d)) * n + x]); O[y * n + x] = v; }
+      return O;
+    };
+    return pass(pass(A, Math.min), Math.max);
   };
-  const open = filt(filt(L, Math.min), Math.max), grainPx = new Uint8Array(N * N);
-  for (let i = 0; i < grainPx.length; i++) if (mask[i] && L[i] - open[i] > T.grain) grainPx[i] = 1;
-  // 5. Group both maps into blobs. White blobs: drop noise and thin streaks. Grains: keep small, round ones.
-  const keep = new Uint8Array(N * N), blobs = []; let total = 0, edges = 0, grains = 0;
-  const groups = (map, fn) => {
-    const seen = new Uint8Array(N * N);
+  const groups = (map, n, fn) => {
+    const seen = new Uint8Array(n * n);
     for (let i = 0; i < map.length; i++) {
       if (!map[i] || seen[i]) continue;
-      const st = [i], pts = []; seen[i] = 1; let sxm = 0, sym = 0, x0 = N, x1 = 0, y0 = N, y1 = 0;
+      const st = [i], pts = []; seen[i] = 1; let sxm = 0, sym = 0, x0 = n, x1 = 0, y0 = n, y1 = 0;
       while (st.length) {
-        const j = st.pop(), x = j % N, y = (j / N) | 0; pts.push(j); sxm += x; sym += y;
+        const j = st.pop(), x = j % n, y = (j / n) | 0; pts.push(j); sxm += x; sym += y;
         if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
-        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const X = x + dx, Y = y + dy, k = Y * N + X; if (X >= 0 && Y >= 0 && X < N && Y < N && map[k] && !seen[k]) { seen[k] = 1; st.push(k); } }
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const X = x + dx, Y = y + dy, k = Y * n + X; if (X >= 0 && Y >= 0 && X < n && Y < n && map[k] && !seen[k]) { seen[k] = 1; st.push(k); } }
       }
-      const n = pts.length, w = x1 - x0 + 1, h = y1 - y0 + 1;
-      fn(pts, n, w, h, n / (w * h), Math.max(w, h) / Math.min(w, h), sxm / n, sym / n);
+      const m = pts.length, w = x1 - x0 + 1, h = y1 - y0 + 1;
+      fn(pts, m, w, h, m / (w * h), Math.max(w, h) / Math.min(w, h), sxm / m, sym / m);
     }
   };
-  groups(white, (pts, n, w, h, fill, aspect, x, y) => {
+  // Full resolution: fine grains (also what is drawn on the result).
+  const open1 = opening(L, N, T.hat), grainPx = new Uint8Array(N * N);
+  for (let i = 0; i < grainPx.length; i++) if (mask[i] && L[i] - open1[i] > T.grain) grainPx[i] = 1;
+  // Half resolution: coarser grains. The bar rises with the black level (a brightened picture).
+  const H = N >> 1, L2 = new Float32Array(H * H), m2 = new Uint8Array(H * H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < H; x++) { const i = 2 * y * N + 2 * x; L2[y * H + x] = (L[i] + L[i + 1] + L[i + N] + L[i + N + 1]) / 4; m2[y * H + x] = mask[i]; }
+  const expo = Math.min(3, Math.max(0.5, ff.black / 40)), open2 = opening(L2, H, 5), g2map = new Uint8Array(H * H), g2raw = new Uint8Array(H * H);
+  for (let i = 0; i < g2map.length; i++) if (m2[i]) { const d = L2[i] - open2[i]; if (d > T.grain2 * expo) g2map[i] = 1; if (d > T.grain2) g2raw[i] = 1; }
+  // 5. Group into blobs. White blobs: drop noise and thin streaks (glints, moulded ridges, water lines).
+  const keep = new Uint8Array(N * N), blobs = []; let total = 0, edges = 0, grains = 0, grains2 = 0;
+  groups(white, N, (pts, n, w, h, fill, aspect, x, y) => {
     if (n < T.minBlob) return;
     if ((aspect >= 3.5 && fill < 0.45) || (Math.max(w, h) >= N * 0.2 && fill < 0.15) || (aspect >= 2.2 && n < 120)) { edges++; return; }
     blobs.push({ x, y, n }); total += n; pts.forEach((j) => { keep[j] = 1; });
   });
-  groups(grainPx, (pts, n, w, h, fill, aspect, x, y) => {
+  groups(grainPx, N, (pts, n, w, h, fill, aspect) => {
     if (n < 2 || n > 40 || aspect > 2.5 || fill < 0.4) return;
     grains++; pts.forEach((j) => { if (!keep[j]) { keep[j] = 1; total++; } });
   });
+  let coarse = 0; // same bar at every exposure: used only to judge sharpness
+  groups(g2map, H, (pts, n, w, h, fill, aspect) => { if (n <= 12 && aspect <= 2.5 && fill >= 0.4) grains2++; });
+  groups(g2raw, H, (pts, n, w, h, fill, aspect) => { if (n <= 12 && aspect <= 2.5 && fill >= 0.4) coarse++; });
   blobs.sort((a, b) => b.n - a.n);
-  // 6. Residue when white film and grains together clearly exceed what clean glass shows.
-  let wpx = 0; for (let i = 0; i < white.length; i++) if (keep[i] && white[i]) wpx++;
-  const whiteCov = wpx / area, score = whiteCov / T.covRef + grains / T.grainRef, residue = score >= T.score;
+  // 6. Decide. Sharpness: a blurred frame loses fine grains first, so fine/coarse drops; the limit is relaxed for it.
+  const whiteCov = wpx / area, sharp = (grains + 5) / (coarse + 5);
+  const blur = Math.pow(Math.min(1, Math.max(0.4, sharp / T.sharpRef)), T.blurPow);
+  const score = (whiteCov / T.whiteRef + grains2 / T.grainRef) / blur, residue = !!fl && score >= T.limit;
   if (!residue) { blobs.length = 0; keep.fill(0); total = 0; }
   const coverage = total / area;
-  const quality = !fl ? 'Could not find the bottom of the glass container. Hold the phone straight above it with the whole container inside the circle.'
-    : dark > 150 ? 'The container bottom looks very bright. Put black paper under the container for a clearer result.' : '';
-  return { residue, coverage, spots: residue ? blobs.length + grains : 0, edges, blobs: blobs.slice(0, 60), crop: c, spot: keep, N, quality, floor: !!fl, debug: { thr, dark, Lg, whiteCov, grains, score, fl } };
+  const quality = !fl ? 'Could not find the bottom of the glass container. Hold the phone straight above it with the whole container inside the circle.' : '';
+  return { residue, coverage, spots: residue ? blobs.length + grains : 0, edges, blobs: blobs.slice(0, 60), crop: c, spot: keep, N, quality, floor: !!fl, at: fl && { x: fx, y: fy, r: fl.r * side / M }, debug: { thr, dark, Lg, whiteCov, grains, grains2, sharp, expo, score, fl: ff } };
 }
+
 export function drawResidue(res, out) {
   const N = res.N, S = out.width, k = S / N, g = out.getContext('2d');
   g.clearRect(0, 0, S, S); g.drawImage(res.crop, 0, 0, S, S);
@@ -429,7 +457,7 @@ export function openCamera(kind) {
   return new Promise((resolve) => {
     const el = document.createElement('div'); el.className = 'cam';
     el.innerHTML = `<video playsinline muted autoplay></video>
-      <div class="cam-shade"><div class="cam-guide ${verify ? 'rect' : 'circle'}"></div></div>
+      <div class="cam-shade"><div class="cam-guide ${verify ? 'rect' : 'circle'}"></div></div><div class="cam-lock"></div>
       <div class="cam-top"><div><div class="mono">${verify ? '02 · Verify' : '07 · Check residue'}</div><div class="cam-title">${verify ? 'Scan the medicine pack' : 'Photograph the empty glass container'}</div></div><button class="btn ghost sm" data-a="close">Close</button></div>
       <div class="cam-bot"><p class="cam-hint"></p><div class="cam-row"></div></div>
       <input type="file" accept="image/*" hidden>`;
@@ -440,7 +468,13 @@ export function openCamera(kind) {
     el.querySelector('[data-a=close]').onclick = () => finish(null);
     const setRow = (btns) => { row.innerHTML = ''; btns.forEach(([label, cls, fn]) => { const b = document.createElement('button'); b.className = 'btn ' + cls; b.innerHTML = label; b.onclick = fn; row.appendChild(b); }); };
     const say = (t) => { hint.textContent = t; };
-    const pick = () => file.click();
+    const pick = () => {
+      if (!verify) { // pause auto-capture while the photo picker is open; resume if it is cancelled
+        unwatch();
+        file.addEventListener('cancel', () => { if (!stopped && stream && !el.querySelector('.cam-result')) live(); }, { once: true });
+      }
+      file.click();
+    };
 
     const guideRect = (k = 1) => {
       const vw = video.videoWidth, vh = video.videoHeight, vr = video.getBoundingClientRect();
@@ -450,6 +484,56 @@ export function openCamera(kind) {
       const cx = (gr.left - vr.left - dx) / s + gr.width / s / 2, cy = (gr.top - vr.top - dy) / s + gr.height / s / 2;
       const x = Math.max(0, cx - w / 2), y = Math.max(0, cy - h / 2);
       return { x, y, w: Math.min(vw - x, w), h: Math.min(vh - y, h) };
+    };
+
+    // Residue: the guide region is checked several times a second. When the container is found in three
+    // frames in a row (in the same place), the sharpest of them is analysed, so there is no shutter to
+    // time and no blurred shot. A green ring shows where the container was found.
+    const lock = el.querySelector('.cam-lock'), small = document.createElement('canvas'); small.width = small.height = 240;
+    const grab = (max = 1000) => {
+      const r = guideRect(1.35), side = Math.min(r.w, r.h), x = r.x + (r.w - side) / 2, y = r.y + (r.h - side) / 2;
+      const c = document.createElement('canvas'), s = Math.min(1, max / side); c.width = c.height = Math.max(1, Math.round(side * s));
+      c.getContext('2d').drawImage(video, x, y, side, side, 0, 0, c.width, c.height);
+      return { c, x, y, side };
+    };
+    const detect = (f) => {
+      const g = small.getContext('2d', { willReadFrequently: true }); g.drawImage(f.c, 0, 0, 240, 240);
+      const d = g.getImageData(0, 0, 240, 240).data, L = new Float32Array(240 * 240);
+      for (let i = 0; i < L.length; i++) L[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+      let sharp = 0; // sum of squared Laplacian: higher = sharper frame
+      for (let y = 1; y < 239; y++) for (let x = 1; x < 239; x++) { const i = y * 240 + x, v = 4 * L[i] - L[i - 1] - L[i + 1] - L[i - 240] - L[i + 240]; sharp += v * v; }
+      f.ff = findFloor(L, 240); f.sharp = sharp; return f;
+    };
+    const showLock = (f) => {
+      if (!f) { lock.style.display = 'none'; return; }
+      const vr = video.getBoundingClientRect(), er = el.getBoundingClientRect(), vw = video.videoWidth, vh = video.videoHeight;
+      const s = Math.max(vr.width / vw, vr.height / vh), dx = (vr.width - vw * s) / 2, dy = (vr.height - vh * s) / 2, k = f.side / 240;
+      const cx = vr.left - er.left + dx + (f.x + f.ff.x * k) * s, cy = vr.top - er.top + dy + (f.y + f.ff.y * k) * s, rr = f.ff.r * k * s;
+      Object.assign(lock.style, { display: 'block', left: `${cx - rr}px`, top: `${cy - rr}px`, width: `${2 * rr}px`, height: `${2 * rr}px` });
+    };
+    let watchId = 0;
+    const unwatch = () => { watchId++; showLock(null); };
+    const watch = () => {
+      const id = ++watchId; let hits = [], since = performance.now(), told = false;
+      const tick = () => {
+        if (stopped || id !== watchId) return;
+        if (video.readyState >= 2 && video.videoWidth) {
+          const f = detect(grab()), prev = hits[hits.length - 1];
+          if (!f.ff.ok) hits = [];
+          else if (prev && Math.hypot(f.ff.x - prev.ff.x, f.ff.y - prev.ff.y) < 14 && Math.abs(f.ff.r - prev.ff.r) < 12) hits.push(f);
+          else hits = [f];
+          showLock(f.ff.ok ? f : null);
+          if (f.ff.ok) { say('Container found. Hold still…'); told = false; since = performance.now(); }
+          else if (!told && performance.now() - since > 2500) { told = true; say('Looking for the glass container. Hold the phone straight above it, with the whole container inside the circle.'); }
+          if (hits.length >= 3) {
+            const best = hits.reduce((a, b) => (b.sharp > a.sharp ? b : a));
+            unwatch(); navigator.vibrate?.(60);
+            return showResidue(best.c, 0, 0, best.c.width);
+          }
+        }
+        setTimeout(tick, 220);
+      };
+      tick();
     };
 
     const showResidue = (src, sx, sy, side) => {
@@ -463,6 +547,7 @@ export function openCamera(kind) {
         const x = Math.min(Math.max(0, cx - s / 2), W - s), y = Math.min(Math.max(0, cy - s / 2), H - s);
         return analyzeResidue(src, x, y, s);
       };
+      unwatch();
       let res = at(1);
       if (!res.floor) {
         const tight = at(0.89), loose = at(1.11);
@@ -527,12 +612,16 @@ export function openCamera(kind) {
         setRow([['Upload photo', 'ghost', pick]]);
         t0 = performance.now(); busy = false;
       } else {
-        say('Place the glass container on black paper. Hold the phone straight above it and fit the whole container inside the circle.');
-        setRow([['<span class="shutter"></span>Take photo', '', () => {
+        say('Place the glass container on black paper and hold the phone straight above it, with the whole container inside the circle. It checks automatically.');
+        setRow([['<span class="shutter"></span>Take photo', '', async () => {
           if (!video.videoWidth) return say('The camera is still starting. Try again in a moment.');
-          const r = guideRect(1.35); const side = Math.min(r.w, r.h); // a margin so the container's base is fully in view
-          showResidue(video, r.x + (r.w - side) / 2, r.y + (r.h - side) / 2, side);
+          // Manual shot: try a short burst of frames (a margin around the guide keeps the base fully in view).
+          unwatch(); setRow([]); say('Checking…');
+          let f;
+          for (let i = 0; i < 5 && !stopped; i++) { f = detect(grab()); if (f.ff.ok) break; await new Promise((r) => setTimeout(r, 150)); }
+          if (!stopped) showResidue(f.c, 0, 0, f.c.width);
         }], ['Upload photo', 'ghost', pick]]);
+        watch();
       }
     };
 

@@ -23,7 +23,7 @@ Two steps work with your phone camera. Each also has **Continue demo** to see a 
 | Step | What to do | What happens |
 |---|---|---|
 | **02 · Verify** | Scan the medicine pack's DataMatrix code | The pack is checked against the prescription, the dose schedule, a do-not-crush list and its expiry date. If any check fails, preparation stays locked and the screen says why and what to do next. |
-| **07 · Check residue** | Photograph the empty glass container from above, on black paper | The container's bottom is found automatically and powder left behind, dry or mixed with water, is marked in red. If residue is found, the caregiver is sent to **Flush and re-check**. |
+| **07 · Check residue** | Hold the phone above the empty glass container, on black paper | The camera finds the container by itself and checks the sharpest frame automatically. Powder left behind, dry or mixed with water, is marked in red. If residue is found, the caregiver is sent to **Flush and re-check**. |
 
 ### Demo patient
 Patient A (fictional) has two prescriptions. Their times are set when the page opens:
@@ -42,14 +42,14 @@ Any other pack is read by its code or printed name and checked against the do-no
 
 - **3D model:** the device is built in code with [three.js](https://threejs.org) and animates each step.
 - **Pack check:** reads GS1 DataMatrix codes (product number, batch, expiry, serial) with the browser's built-in barcode reader, or [ZXing](https://github.com/zxing-js/library) where that isn't available (iPhone). If no code can be read, the printed name is read with [Tesseract.js](https://github.com/naptha/tesseract.js). Do-not-crush rules cover modified-release, enteric-coated, softgel and sublingual forms and named hazardous drugs (a demo subset of published guidance).
-- **Residue check:** custom image analysis finds the glass container by the rings of its base, then looks inside the floor for powder against the black paper seen through the glass. It combines how much of the floor is white with how many tiny white grains stand out, and ignores small glints and thin streaks such as the moulded ridges in the glass.
+- **Residue check:** custom image analysis finds the glass container by the rings of its base, then looks inside the floor for powder against the black paper seen through the glass. It combines how much of the floor is white with how many small white grains stand out, and ignores small glints and thin streaks such as the moulded ridges in the glass. Levels are judged against the container's own glass and the decision allows for a soft or brightened camera frame, so the result does not depend on the phone's exposure. In the live camera it checks several frames a second and analyses the sharpest one once the container is found.
 - **Privacy:** all image analysis runs on the phone. No photos are uploaded.
 
 ## Testing so far
 
 - Tested on iPhone and laptop with the real medicine packs. The residue check was tested with iPhone photos of the real glass demo container.
 - Pack check: all three demo packs gave the expected result.
-- Residue check: 11 of 11 photos of the glass demo container were classified correctly: 3 clean containers read clear, and 8 with powder (3 dry, 5 mixed with water) were flagged. 37 photos that were not of the container were all rejected with "Glass container not found".
+- Residue check: 11 of 11 photos of the glass demo container were classified correctly: 3 clean containers read clear, and 8 with powder (3 dry, 5 mixed with water) were flagged. The same photos were also tested brightened, darkened, blurred, compressed like a video frame, smaller in the frame and off-centre: 175 of 176 versions were correct (the most off-centre one asks for a retake). 35 of 37 photos that were not of the container were rejected with "Glass container not found".
 - The walkthrough was checked on phone (portrait and landscape) and desktop screen sizes.
 
 ---

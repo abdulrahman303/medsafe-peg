@@ -322,7 +322,12 @@
   const panel = document.getElementById('panel'), bar = document.getElementById('bar');
   const clockNow = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
 
-  function play([a, b], done) { S.T = a; S.anim = { a, b, t0: performance.now(), done }; }
+  // Animations play faster than real time so the progress bars stay short: about a third of the
+  // original length, between 1 and 3 seconds. The residue check and the flush are capped at 1.2 seconds.
+  function play([a, b], done, maxDur = 3) {
+    const dur = Math.min(maxDur, Math.max(1, (b - a) / 3));
+    S.T = a; S.anim = { a, b, t0: performance.now(), done, rate: (b - a) / dur };
+  }
 
   function goStep(i) {
     const st = STEPS[i]; S.step = i; S.anim = null; S.flushing = false;
@@ -333,7 +338,7 @@
   }
   function runCheck(kind, result) {
     S[kind] = result; S.phase = 'playing'; render();
-    play(STEPS[S.step].play, () => { S.phase = 'result'; render(); });
+    play(STEPS[S.step].play, () => { S.phase = 'result'; render(); }, kind === 'residue' ? 1.2 : 3);
   }
   async function liveTest() {
     const st = STEPS[S.step];
@@ -355,7 +360,7 @@
   }
   function flush() {
     S.residue = null; S.flushing = true; S.phase = 'playing'; render();
-    play(STEPS[S.step].play, () => { S.flushing = false; S.phase = 'choice'; render(); });
+    play(STEPS[S.step].play, () => { S.flushing = false; S.phase = 'choice'; render(); }, 1.2);
   }
 
   // ── Panel ──────────────────────────────────────────────────────────────
@@ -525,8 +530,8 @@
   function tick() {
     const now = performance.now();
     if (S.anim) {
-      const { a, b, t0, done } = S.anim;
-      S.T = Math.min(b, a + (now - t0) / 1000);
+      const { a, b, t0, done, rate } = S.anim;
+      S.T = Math.min(b, a + (now - t0) / 1000 * rate);
       const pg = document.getElementById('pg'); if (pg) pg.style.width = (r01(S.T, a, b) * 100).toFixed(1) + '%';
       if (S.T >= b) { S.anim = null; done && done(); }
     }
